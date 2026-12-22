@@ -160,6 +160,10 @@ describe("version edge cases", () => {
     expect(isReleaseInRange("pkg@1.5.0", "1.4.0", "1.6.0")).toBe(true);
     expect(isReleaseInRange("2.0.0", "1.4.0", "1.6.0")).toBe(false);
     expect(isReleaseInRange("1.4.0", "1.4.0", "1.6.0")).toBe(false);
+    expect(isReleaseInRange("v1.15.0", "1.4.0", "1.16.0")).toBe(true);
+    const started = performance.now();
+    expect(isReleaseInRange("9".repeat(200_000), "1.0.0", "2.0.0")).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

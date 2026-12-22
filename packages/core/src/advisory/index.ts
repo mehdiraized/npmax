@@ -159,7 +159,8 @@ export async function searchPostUpdateIssues(
 
 /** `from < tag <= to`, tolerating monorepo tags such as `pkg@1.2.3`. */
 export function isReleaseInRange(tag: string, from: string, to: string): boolean {
-  const start = tag.search(/\d+\.\d/);
+  // Bounded quantifier: tags are remote input and `\d+` would backtrack quadratically.
+  const start = tag.search(/\d{1,9}\.\d/);
   if (start === -1) return false;
   const version = tag.slice(start);
   return compareSemver(version, from) > 0 && compareSemver(version, to) <= 0;

@@ -304,6 +304,7 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/latest*.json
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/notarization-submission.txt
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/notarization-status.txt
+            !apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/tools/**
 
   create-release:
     name: Create GitHub Release
