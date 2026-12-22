@@ -1,6 +1,6 @@
 {
 	"name": "@npmax/types",
-	"version": "3.8.2",
+	"version": "3.8.3",
 	"private": false,
 	"type": "module",
 	"main": "./dist/index.js",

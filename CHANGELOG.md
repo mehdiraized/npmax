@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.8.3] — 2026-12-22
+
+### Fixed
+- bound the release tag regex and keep build tools out of releases
+
+---
+
 ## [3.8.2] — 2026-12-22
 
 ### Fixed
