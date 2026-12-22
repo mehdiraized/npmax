@@ -26,6 +26,8 @@ async function defaultOpenUrl(url: string) {
     window.location.href = url;
     return;
   }
+  // Links come from registry metadata; never open javascript:, data:, etc.
+  if (!/^https?:\/\//i.test(url)) return;
   window.open(url, "_blank", "noopener,noreferrer");
 }
 

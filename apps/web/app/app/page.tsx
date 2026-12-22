@@ -10,10 +10,12 @@ function packagePath(ecosystem: Ecosystem, name: string) {
 
 export default function AppPage() {
   const fetchLatest = useCallback(
-    async (ecosystem: Ecosystem, name: string): Promise<string> => {
-      const res = await fetch(packagePath(ecosystem, name));
+    async (ecosystem: Ecosystem, name: string, meta?: { repositoryUrl?: string }): Promise<string> => {
+      const query = new URLSearchParams({ latest: "1" });
+      if (meta?.repositoryUrl) query.set("repositoryUrl", meta.repositoryUrl);
+      const res = await fetch(`${packagePath(ecosystem, name)}?${query}`);
       if (!res.ok) throw new Error(await res.text());
-      const data = (await res.json()) as PackageDetails;
+      const data = (await res.json()) as { version?: string };
       if (!data.version) throw new Error("No version");
       return data.version;
     },

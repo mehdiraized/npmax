@@ -1,9 +1,34 @@
-use super::fs::{is_allowed, ExecResult};
 use serde::Serialize;
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
+
+#[derive(Serialize)]
+pub struct ExecResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: i32,
+}
+
+/// Exact command lines the webview may run. Matching arguments too matters: `npm exec`,
+/// `cargo run`, … would turn any script injection into arbitrary code execution.
+fn is_allowed(cmd: &str, args: &[&str]) -> bool {
+    matches!(
+        (cmd, args),
+        (
+            "npm" | "yarn" | "pnpm" | "composer" | "bundle" | "pod",
+            ["install"]
+        ) | ("flutter", ["pub", "get"])
+            | ("go", ["mod", "tidy"])
+            | ("cargo", ["fetch"])
+            | ("swift", ["package", "resolve"])
+            | ("brew", ["outdated", "--json=v2", "--greedy"])
+            | ("system_profiler", ["SPApplicationsDataType", "-json"])
+    )
+}
 
 #[tauri::command]
 pub async fn shell_exec(
@@ -12,32 +37,75 @@ pub async fn shell_exec(
     cwd: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<ExecResult, String> {
-    if !is_allowed(&cmd) {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if !is_allowed(&cmd, &args) {
         return Err(format!("command not allowlisted: {cmd}"));
     }
+    run_tool(&cmd, &args, cwd.as_deref(), timeout_ms.unwrap_or(30_000)).await
+}
 
-    let mut command = Command::new(&cmd);
+/// PATH for child processes. Packaged Unix apps start with a minimal PATH, so add the
+/// usual toolchain locations. Windows GUI apps already inherit the user's PATH.
+fn search_path() -> OsString {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    if cfg!(windows) {
+        return current;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let extra = [
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        home.join(".cargo/bin"),
+        home.join(".local/bin"),
+    ];
+    std::env::join_paths(extra.into_iter().chain(std::env::split_paths(&current)))
+        .unwrap_or(current)
+}
+
+/// Windows only finds `.exe` by bare name, but npm, yarn, pnpm, composer, flutter, …
+/// are `.cmd`/`.bat` shims, so they have to be resolved explicitly.
+fn find_with_extension(cmd: &str, path: &OsStr, extensions: &[&str]) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .flat_map(|dir| {
+            extensions
+                .iter()
+                .map(move |ext| dir.join(format!("{cmd}.{ext}")))
+        })
+        .find(|candidate| candidate.is_file())
+}
+
+/// Run a tool chosen by our own code; webview input must go through `shell_exec`.
+pub(crate) async fn run_tool(
+    cmd: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+    timeout_ms: u64,
+) -> Result<ExecResult, String> {
+    let path = search_path();
+    let program = if cfg!(windows) {
+        find_with_extension(cmd, &path, &["exe", "cmd", "bat"])
+    } else {
+        None
+    }
+    .unwrap_or_else(|| cmd.into());
+
+    let mut command = Command::new(program);
     command
-        .args(&args)
+        .args(args)
+        .env("PATH", path)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    // In packaged builds, the default PATH can be minimal.
-    // Augment it so node-based toolchains (npm/yarn/pnpm) and other language CLIs are discoverable.
-    let home = std::env::var("HOME").unwrap_or_default();
-    let augmented = format!(
-        "/usr/local/bin:/opt/homebrew/bin:{home}/.cargo/bin:{home}/.local/bin"
-    );
-    let current_path = std::env::var("PATH").unwrap_or_default();
-    let next_path = format!("{augmented}:{current_path}");
-    command.env("PATH", next_path);
+        .stderr(Stdio::piped())
+        // Dropping the future on timeout must not leave the process running.
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
 
-    let duration = Duration::from_millis(timeout_ms.unwrap_or(30_000));
-    let output = timeout(duration, command.output())
+    let output = timeout(Duration::from_millis(timeout_ms), command.output())
         .await
         .map_err(|_| "command timed out".to_string())?
         .map_err(|e| e.to_string())?;
@@ -133,14 +201,7 @@ fn extract_version(tool: &str, raw: &str) -> String {
 }
 
 async fn version_of(cmd: &str, args: &[&str]) -> Option<String> {
-    let result = shell_exec(
-        cmd.to_string(),
-        args.iter().map(|s| s.to_string()).collect(),
-        None,
-        Some(8_000),
-    )
-    .await
-    .ok()?;
+    let result = run_tool(cmd, args, None, 8_000).await.ok()?;
     // Some tools print version to stderr (swift sometimes)
     let raw = if result.stdout.trim().is_empty() {
         result.stderr
@@ -166,31 +227,31 @@ async fn version_of(cmd: &str, args: &[&str]) -> Option<String> {
 
 #[tauri::command]
 pub async fn tools_versions() -> serde_json::Value {
-    let tools = [
-        ("npm", "npm", vec!["--version"]),
-        ("yarn", "yarn", vec!["--version"]),
-        ("pnpm", "pnpm", vec!["--version"]),
-        ("composer", "composer", vec!["--version", "--no-ansi"]),
-        ("swift", "swift", vec!["--version"]),
-        ("cocoapods", "pod", vec!["--version"]),
-        ("gradle", "gradle", vec!["--version"]),
-        ("flutter", "flutter", vec!["--version"]),
-        ("go", "go", vec!["version"]),
-        ("cargo", "cargo", vec!["--version"]),
-        ("bundler", "bundle", vec!["--version"]),
+    const TOOLS: [(&str, &str, &[&str]); 11] = [
+        ("npm", "npm", &["--version"]),
+        ("yarn", "yarn", &["--version"]),
+        ("pnpm", "pnpm", &["--version"]),
+        ("composer", "composer", &["--version", "--no-ansi"]),
+        ("swift", "swift", &["--version"]),
+        ("cocoapods", "pod", &["--version"]),
+        ("gradle", "gradle", &["--version"]),
+        ("flutter", "flutter", &["--version"]),
+        ("go", "go", &["version"]),
+        ("cargo", "cargo", &["--version"]),
+        ("bundler", "bundle", &["--version"]),
     ];
 
+    let mut probes = tokio::task::JoinSet::new();
+    for (key, cmd, args) in TOOLS {
+        probes.spawn(async move { (key, version_of(cmd, args).await) });
+    }
+
     let mut map = serde_json::Map::new();
-    for (key, cmd, args) in tools {
-        let args_owned: Vec<&str> = args;
-        match version_of(cmd, &args_owned).await {
-            Some(v) => {
-                map.insert(key.to_string(), serde_json::Value::String(v));
-            }
-            None => {
-                map.insert(key.to_string(), serde_json::Value::Bool(false));
-            }
-        };
+    while let Some(probe) = probes.join_next().await {
+        if let Ok((key, version)) = probe {
+            let value = version.map_or(serde_json::Value::Bool(false), serde_json::Value::String);
+            map.insert(key.to_string(), value);
+        }
     }
     serde_json::Value::Object(map)
 }
@@ -353,13 +414,7 @@ pub async fn global_packages_scan(manager: String) -> Result<GlobalPackagesResul
         _ => return Err("Unsupported package manager".into()),
     };
 
-    let result = shell_exec(
-        cmd.to_string(),
-        args.into_iter().map(str::to_string).collect(),
-        None,
-        Some(30_000),
-    )
-    .await?;
+    let result = run_tool(cmd, &args, None, 30_000).await?;
     if result.code != 0 {
         return Err(if result.stderr.trim().is_empty() {
             format!("{cmd} could not list global packages")
@@ -378,7 +433,43 @@ pub async fn global_packages_scan(manager: String) -> Result<GlobalPackagesResul
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_version, parse_cargo_packages, parse_gem_packages, parse_node_packages};
+    use super::{
+        extract_version, find_with_extension, is_allowed, parse_cargo_packages,
+        parse_gem_packages, parse_node_packages,
+    };
+
+    #[test]
+    fn allowlist_matches_whole_command_lines() {
+        assert!(is_allowed("pnpm", &["install"]));
+        assert!(is_allowed("go", &["mod", "tidy"]));
+        assert!(!is_allowed("npm", &["exec", "evil"]));
+        assert!(!is_allowed("npm", &["install", "evil"]));
+        assert!(!is_allowed("npm", &[]));
+        assert!(!is_allowed("powershell", &["-c", "x"]));
+    }
+
+    #[test]
+    fn resolves_command_shims() {
+        let dir = std::env::temp_dir().join(format!("npmax-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("npm.cmd"), "").unwrap();
+        let found = find_with_extension("npm", dir.as_os_str(), &["exe", "cmd", "bat"]);
+        let missing = find_with_extension("yarn", dir.as_os_str(), &["exe", "cmd", "bat"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(dir.join("npm.cmd")));
+        assert_eq!(missing, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_the_process() {
+        let marker = std::env::temp_dir().join(format!("npmax-timeout-{}", std::process::id()));
+        let script = format!("sleep 1; touch '{}'", marker.display());
+        let result = super::run_tool("sh", &["-c", &script], None, 100).await;
+        assert_eq!(result.err().as_deref(), Some("command timed out"));
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(!marker.exists());
+    }
 
     #[test]
     fn extracts_composer_version() {

@@ -34,7 +34,19 @@
 			}
 		],
 		"security": {
-			"csp": null
+			"csp": {
+				"default-src": "'self'",
+				"script-src": "'self'",
+				"style-src": "'self' 'unsafe-inline'",
+				"img-src": "'self' data:",
+				"font-src": "'self' data:",
+				"object-src": "'none'",
+				"base-uri": "'none'",
+				"frame-src": "'none'",
+				"form-action": "'none'",
+				"connect-src": "'self' ipc: http://ipc.localhost https://registry.npmjs.org https://api.npmjs.org https://npmx.dev https://packagist.org https://pub.dev https://proxy.golang.org https://crates.io https://rubygems.org https://api.deps.dev https://cdn.cocoapods.org https://api.github.com https://formulae.brew.sh"
+			},
+			"dangerousDisableAssetCspModification": ["style-src"]
 		}
 	},
 	"bundle": {

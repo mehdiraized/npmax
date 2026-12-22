@@ -28,18 +28,33 @@ pub fn get_app_info() -> serde_json::Value {
     })
 }
 
+/// Links come from registry metadata, so anything but plain web URLs is refused
+/// (`file:`, custom app schemes, … would otherwise reach the OS opener).
+fn is_web_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
 #[tauri::command]
 pub async fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !is_web_url(&url) {
+        return Err("only http(s) links can be opened".into());
+    }
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn path_augment() -> String {
-    // Return a recommended PATH prefix; frontend/core may use tools_versions instead.
-    let home = std::env::var("HOME").unwrap_or_default();
-    format!(
-        "/usr/local/bin:/opt/homebrew/bin:{home}/.cargo/bin:{home}/.local/bin"
-    )
+#[cfg(test)]
+mod tests {
+    use super::is_web_url;
+
+    #[test]
+    fn opens_only_web_urls() {
+        assert!(is_web_url("https://github.com/a/b"));
+        assert!(is_web_url("HTTP://example.com"));
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "smb://host/x", "/bin/sh", ""] {
+            assert!(!is_web_url(url), "{url}");
+        }
+    }
 }

@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 
@@ -63,7 +64,13 @@ fn find_mac_app_icon_path(app_path: &Path) -> Option<PathBuf> {
 }
 
 fn convert_icns_to_data_url(icon_path: &Path) -> Option<String> {
-    let temp_dir = std::env::temp_dir().join(format!("npmax-icon-{}", std::process::id()));
+    // Icons are converted concurrently, so every call needs its own directory.
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "npmax-icon-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::create_dir_all(&temp_dir);
     let png_path = temp_dir.join("icon.png");
 
@@ -99,7 +106,7 @@ fn convert_icns_to_data_url(icon_path: &Path) -> Option<String> {
 }
 
 /// Returns a `data:image/png;base64,...` URL for a macOS `.app` bundle icon.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_file_icon(path: String) -> Option<String> {
     if path.trim().is_empty() {
         return None;
