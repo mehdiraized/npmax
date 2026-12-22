@@ -1,4 +1,5 @@
 import type { ManifestParseResult, ParsedDependency } from "@npmax/types";
+import { linesWithOffsets } from "./lines.js";
 
 const IGNORED = new Set(["flutter", "sdk", "path", "git", "hosted", "assets", "uses-material-design"]);
 
@@ -27,7 +28,8 @@ function parseDepLine(line: string): { name: string; rawValue: string } | null {
   for (const ch of name) {
     if (!isYamlKeyChar(ch)) return null;
   }
-  const rawValue = rest.slice(colon + 1).trim();
+  const comment = rest.indexOf(" #", colon);
+  const rawValue = rest.slice(colon + 1, comment === -1 ? undefined : comment).trim();
   return { name, rawValue };
 }
 
@@ -50,15 +52,12 @@ function parseNestedVersion(line: string): string | null {
 }
 
 export function parsePubspec(raw: string): ManifestParseResult {
-  const lines = raw.split(/\r?\n/);
+  const lines = linesWithOffsets(raw);
   let section = "";
-  let cursor = 0;
   const dependencies: ParsedDependency[] = [];
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const lineStart = cursor;
-    cursor += line.length + 1;
+    const { line, start: lineStart } = lines[i]!;
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
 
@@ -77,18 +76,16 @@ export function parsePubspec(raw: string): ManifestParseResult {
       let nestedVersion: string | undefined;
       let nestedStart: number | undefined;
       let nestedEnd: number | undefined;
-      let nestedCursor = cursor;
       for (let j = i + 1; j < lines.length; j++) {
-        const nestedLine = lines[j]!;
+        const { line: nestedLine, start: nestedLineStart } = lines[j]!;
         if (!nestedLine.startsWith("    ")) break;
         const version = parseNestedVersion(nestedLine);
         if (version != null) {
           nestedVersion = version;
-          nestedStart = nestedCursor + nestedLine.indexOf(version);
+          nestedStart = nestedLineStart + nestedLine.indexOf(version, nestedLine.indexOf(":"));
           nestedEnd = nestedStart + version.length;
           break;
         }
-        nestedCursor += nestedLine.length + 1;
       }
       dependencies.push({
         id: `${section}:${dep.name}:${lineStart}`,
@@ -104,7 +101,7 @@ export function parsePubspec(raw: string): ManifestParseResult {
     }
 
     const version = unwrapQuotes(dep.rawValue);
-    const versionStart = version ? lineStart + line.lastIndexOf(version) : undefined;
+    const versionStart = version ? lineStart + line.indexOf(version, line.indexOf(":")) : undefined;
     dependencies.push({
       id: `${section}:${dep.name}:${lineStart}`,
       name: dep.name,

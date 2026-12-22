@@ -1,15 +1,29 @@
 import type { Ecosystem, PackageDetails, PackageLink } from "@npmax/types";
 import { TtlCache } from "../cache.js";
 import { githubApiRepoUrl, parseGithubRepoUrl } from "../github.js";
+import { fetchWithTimeout } from "../http.js";
+import { md5 } from "../md5.js";
+import { compareSemver } from "../semver.js";
 
 const cache = new TtlCache<{ version: string }>();
 const detailCache = new TtlCache<PackageDetails>();
+
+const UNSTABLE_RE = /[.-](?:alpha|beta|rc|cr|m\d|eap|snapshot|dev|pre)/i;
+
+/** Highest stable version, or the highest prerelease when nothing stable exists. */
+export function latestStable(versions: readonly string[]): string | undefined {
+  const stable = versions.filter((v) => !UNSTABLE_RE.test(v));
+  return [...(stable.length ? stable : versions)].sort(compareSemver).at(-1);
+}
 
 export async function getGoLatest(name: string): Promise<{ version: string }> {
   const key = `go:${name}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://proxy.golang.org/${name}/@latest`);
+  // The module proxy requires upper-case letters escaped as "!x".
+  const escaped = name.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`);
+  const path = escaped.split("/").map(encodeURIComponent).join("/");
+  const res = await fetchWithTimeout(`https://proxy.golang.org/${path}/@latest`);
   if (!res.ok) throw new Error(`go proxy failed: ${name}`);
   const data = (await res.json()) as { Version: string };
   const result = { version: data.Version };
@@ -21,7 +35,7 @@ export async function getCratesLatest(name: string): Promise<{ version: string }
   const key = `crate:${name}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`);
+  const res = await fetchWithTimeout(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`);
   if (!res.ok) throw new Error(`crates.io failed: ${name}`);
   const data = (await res.json()) as {
     crate?: { max_stable_version?: string; max_version?: string; description?: string };
@@ -37,7 +51,7 @@ export async function getRubyGemsLatest(name: string): Promise<{ version: string
   const key = `gem:${name}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://rubygems.org/api/v1/gems/${encodeURIComponent(name)}.json`);
+  const res = await fetchWithTimeout(`https://rubygems.org/api/v1/gems/${encodeURIComponent(name)}.json`);
   if (!res.ok) throw new Error(`rubygems failed: ${name}`);
   const data = (await res.json()) as { version: string };
   const result = { version: data.version };
@@ -49,7 +63,7 @@ export async function getFlutterLatest(name: string): Promise<{ version: string 
   const key = `pub:${name}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://pub.dev/api/packages/${encodeURIComponent(name)}`);
+  const res = await fetchWithTimeout(`https://pub.dev/api/packages/${encodeURIComponent(name)}`);
   if (!res.ok) throw new Error(`pub.dev failed: ${name}`);
   const data = (await res.json()) as { latest?: { version?: string } };
   if (!data.latest?.version) throw new Error(`pub.dev no version: ${name}`);
@@ -61,22 +75,43 @@ export async function getFlutterLatest(name: string): Promise<{ version: string 
 export async function getAndroidLatest(name: string): Promise<{ version: string }> {
   const [group, artifact] = name.split(":");
   if (!group || !artifact) throw new Error(`invalid maven coord: ${name}`);
-  const q = encodeURIComponent(`g:"${group}" AND a:"${artifact}"`);
-  const res = await fetch(`https://search.maven.org/solrsearch/select?q=${q}&rows=1&wt=json`);
+  const key = `maven:${name}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  // deps.dev covers Maven Central and Google's repository, and unlike search.maven.org sends CORS headers.
+  const res = await fetchWithTimeout(
+    `https://api.deps.dev/v3/systems/maven/packages/${encodeURIComponent(`${group}:${artifact}`)}`,
+  );
   if (!res.ok) throw new Error(`maven failed: ${name}`);
-  const data = (await res.json()) as { response?: { docs?: { latestVersion?: string }[] } };
-  const version = data.response?.docs?.[0]?.latestVersion;
+  const data = (await res.json()) as {
+    versions?: { versionKey: { version: string }; isDefault?: boolean }[];
+  };
+  const all = data.versions ?? [];
+  const preferred = all.find((v) => v.isDefault)?.versionKey.version;
+  const version =
+    preferred && !UNSTABLE_RE.test(preferred)
+      ? preferred
+      : latestStable(all.map((v) => v.versionKey.version));
   if (!version) throw new Error(`maven no version: ${name}`);
-  return { version };
+  const result = { version };
+  cache.set(key, result);
+  return result;
 }
 
 export async function getCocoaPodLatest(name: string): Promise<{ version: string }> {
-  const res = await fetch(`https://trunk.cocoapods.org/api/v1/pods/${encodeURIComponent(name)}`);
+  const key = `pod:${name}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  // The spec repo CDN shards pods by the first three hex digits of the name's MD5.
+  const shard = md5(name).slice(0, 3).split("").join("_");
+  const res = await fetchWithTimeout(`https://cdn.cocoapods.org/all_pods_versions_${shard}.txt`);
   if (!res.ok) throw new Error(`cocoapods failed: ${name}`);
-  const data = (await res.json()) as { versions?: { name: string }[] };
-  const version = data.versions?.[0]?.name;
+  const line = (await res.text()).split("\n").find((l) => l.startsWith(`${name}/`));
+  const version = latestStable(line?.trim().split("/").slice(1) ?? []);
   if (!version) throw new Error(`cocoapods no version: ${name}`);
-  return { version };
+  const result = { version };
+  cache.set(key, result);
+  return result;
 }
 
 export async function getSwiftLatest(
@@ -84,14 +119,21 @@ export async function getSwiftLatest(
   repositoryUrl?: string,
 ): Promise<{ version: string }> {
   const ref = parseGithubRepoUrl(repositoryUrl);
+  const key = `swift:${ref?.owner}/${ref?.repo}`;
+  const hit = ref && cache.get(key);
+  if (hit) return hit;
   const apiUrl = ref ? githubApiRepoUrl(ref.owner, ref.repo, "/releases/latest") : null;
   if (apiUrl) {
-    const res = await fetch(apiUrl, {
+    const res = await fetchWithTimeout(apiUrl, {
       headers: { Accept: "application/vnd.github+json" },
     });
     if (res.ok) {
       const data = (await res.json()) as { tag_name?: string };
-      if (data.tag_name) return { version: data.tag_name.replace(/^v/, "") };
+      if (data.tag_name) {
+        const result = { version: data.tag_name.replace(/^v/, "") };
+        cache.set(key, result);
+        return result;
+      }
     }
   }
   throw new Error(`swift latest unresolved: ${name}`);
@@ -158,7 +200,7 @@ export async function getFlutterDetails(name: string): Promise<PackageDetails> {
   const hit = detailCache.get(key);
   if (hit) return hit;
 
-  const res = await fetch(`https://pub.dev/api/packages/${encodeURIComponent(name)}`);
+  const res = await fetchWithTimeout(`https://pub.dev/api/packages/${encodeURIComponent(name)}`);
   if (!res.ok) throw new Error(`pub.dev details failed: ${name}`);
   const data = (await res.json()) as {
     latest?: {
@@ -223,7 +265,7 @@ export async function getCratesDetails(name: string): Promise<PackageDetails> {
   const key = `crate-detail:${name}`;
   const hit = detailCache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`);
+  const res = await fetchWithTimeout(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`);
   if (!res.ok) throw new Error(`crates.io details failed: ${name}`);
   const data = (await res.json()) as {
     crate?: {
@@ -283,7 +325,7 @@ export async function getRubyGemsDetails(name: string): Promise<PackageDetails> 
   const key = `gem-detail:${name}`;
   const hit = detailCache.get(key);
   if (hit) return hit;
-  const res = await fetch(`https://rubygems.org/api/v1/gems/${encodeURIComponent(name)}.json`);
+  const res = await fetchWithTimeout(`https://rubygems.org/api/v1/gems/${encodeURIComponent(name)}.json`);
   if (!res.ok) throw new Error(`rubygems details failed: ${name}`);
   const data = (await res.json()) as {
     version: string;

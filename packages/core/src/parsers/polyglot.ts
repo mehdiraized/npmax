@@ -1,4 +1,5 @@
 import type { ManifestParseResult, ParsedDependency } from "@npmax/types";
+import { linesWithOffsets } from "./lines.js";
 
 const GO_LINE_RE = /^\s*([^\s]+)\s+v([^\s]+)\s*$/;
 const CARGO_SECTION_RE = /^\s*\[([^\]]+)\]\s*$/;
@@ -17,14 +18,10 @@ const parseInlineFields = (raw: string): Record<string, string> => {
 };
 
 export function parseGoMod(raw: string): ManifestParseResult {
-  const lines = raw.split(/\r?\n/);
   const dependencies: ParsedDependency[] = [];
   let inRequireBlock = false;
-  let cursor = 0;
 
-  for (const line of lines) {
-    const lineStart = cursor;
-    cursor += line.length + 1;
+  for (const { line, start: lineStart } of linesWithOffsets(raw)) {
     const trimmed = line.trim();
 
     if (trimmed === "require (") {
@@ -64,14 +61,10 @@ export function parseGoMod(raw: string): ManifestParseResult {
 }
 
 export function parseCargoToml(raw: string): ManifestParseResult {
-  const lines = raw.split(/\r?\n/);
   const dependencies: ParsedDependency[] = [];
   let section = "";
-  let cursor = 0;
 
-  for (const line of lines) {
-    const lineStart = cursor;
-    cursor += line.length + 1;
+  for (const { line, start: lineStart } of linesWithOffsets(raw)) {
     const sectionMatch = line.match(CARGO_SECTION_RE);
     if (sectionMatch) {
       section = sectionMatch[1]!;
@@ -99,7 +92,10 @@ export function parseCargoToml(raw: string): ManifestParseResult {
     if (!inline) continue;
     const fields = parseInlineFields(inline[2]!);
     if (!fields.version) continue;
-    const versionStart = lineStart + line.lastIndexOf(fields.version);
+    // Anchor on the `version` key: the same digits may appear again in features, paths, etc.
+    const versionKey = line.match(/\bversion\s*=\s*"/);
+    if (!versionKey) continue;
+    const versionStart = lineStart + versionKey.index! + versionKey[0].length;
     dependencies.push({
       id: `cargo:${section}:${inline[1]}:${lineStart}`,
       name: inline[1]!,
@@ -116,17 +112,13 @@ export function parseCargoToml(raw: string): ManifestParseResult {
 }
 
 export function parseGemfile(raw: string): ManifestParseResult {
-  const lines = raw.split(/\r?\n/);
   const dependencies: ParsedDependency[] = [];
-  let cursor = 0;
 
-  for (const line of lines) {
-    const lineStart = cursor;
-    cursor += line.length + 1;
+  for (const { line, start: lineStart } of linesWithOffsets(raw)) {
     const match = line.match(GEM_LINE_RE);
     if (!match) continue;
     const version = match[2] || "";
-    const versionStart = version ? lineStart + line.lastIndexOf(version) : undefined;
+    const versionStart = version ? lineStart + match[0].lastIndexOf(version) : undefined;
     dependencies.push({
       id: `gem:${match[1]}:${lineStart}`,
       name: match[1]!,

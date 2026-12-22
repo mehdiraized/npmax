@@ -1,6 +1,13 @@
 import type { Ecosystem, ManifestParseResult, ParsedDependency } from "@npmax/types";
 import { applyVersionPrefix } from "../semver.js";
 
+/** Serialize keeping the file's own indentation, line endings and trailing newline. */
+function stringifyLike(original: string, value: unknown): string {
+  const indent = original.match(/^[ \t]+(?=")/m)?.[0] ?? "  ";
+  const text = JSON.stringify(value, null, indent) + (original.endsWith("\n") ? "\n" : "");
+  return original.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text;
+}
+
 export function parsePackageJson(content: string): ManifestParseResult {
   const pkg = JSON.parse(content) as {
     dependencies?: Record<string, string>;
@@ -48,7 +55,7 @@ export function updatePackageJsonContent(
   if (!pkg[section]?.[packageName]) return null;
   const prefix = applyVersionPrefix(pkg[section][packageName], latestVersion);
   pkg[section][packageName] = prefix;
-  return JSON.stringify(pkg, null, 2) + "\n";
+  return stringifyLike(content, pkg);
 }
 
 export function detectNpmPackageManager(fileNames: readonly string[]): "npm" | "yarn" | "pnpm" {
@@ -108,8 +115,11 @@ export function updateComposerJsonContent(
   const pkg = JSON.parse(content) as Record<string, Record<string, string>>;
   const section = isDev ? "require-dev" : "require";
   if (!pkg[section]?.[packageName]) return null;
-  pkg[section][packageName] = applyVersionPrefix(pkg[section][packageName], latestVersion);
-  return JSON.stringify(pkg, null, 2) + "\n";
+  pkg[section][packageName] = applyVersionPrefix(
+    pkg[section][packageName],
+    latestVersion.replace(/^v/i, ""),
+  );
+  return stringifyLike(content, pkg);
 }
 
 export type DetectedKind = {

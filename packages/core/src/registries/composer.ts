@@ -1,5 +1,6 @@
 import type { PackageDetails, PackageLink } from "@npmax/types";
 import { TtlCache } from "../cache.js";
+import { fetchWithTimeout } from "../http.js";
 
 const cache = new TtlCache<{ version: string }>();
 const detailCache = new TtlCache<PackageDetails>();
@@ -60,7 +61,7 @@ function sortVersions(versions: ComposerVersion[]): ComposerVersion[] {
 export async function getComposerLatest(name: string): Promise<{ version: string }> {
   const hit = cache.get(name);
   if (hit) return hit;
-  const res = await fetch(`https://packagist.org/packages/${encodeURIComponent(name)}.json`);
+  const res = await fetchWithTimeout(`https://packagist.org/packages/${encodeURIComponent(name)}.json`);
   if (!res.ok) throw new Error(`packagist failed: ${name}`);
   const data = (await res.json()) as {
     package?: { versions?: Record<string, ComposerVersion> };
@@ -76,7 +77,7 @@ export async function getComposerDetails(name: string): Promise<PackageDetails> 
   const hit = detailCache.get(name);
   if (hit) return hit;
 
-  const res = await fetch(`https://packagist.org/packages/${encodeURIComponent(name)}.json`);
+  const res = await fetchWithTimeout(`https://packagist.org/packages/${encodeURIComponent(name)}.json`);
   if (!res.ok) throw new Error(`packagist failed: ${name}`);
   const data = (await res.json()) as {
     package?: {

@@ -1,5 +1,6 @@
 import type { PackageDetails, PackageLink } from "@npmax/types";
 import { TtlCache } from "../cache.js";
+import { fetchWithTimeout } from "../http.js";
 
 const cache = new TtlCache<{ version: string }>();
 const detailCache = new TtlCache<PackageDetails>();
@@ -77,11 +78,11 @@ function inferBadges(
 export async function getNpmLatest(name: string): Promise<{ version: string }> {
   const hit = cache.get(name);
   if (hit) return hit;
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://registry.npmjs.org/${encodeURIComponent(name).replace(/%2F/g, "/")}/latest`,
   );
   if (!res.ok) {
-    const fb = await fetch(`https://npmx.dev/api/registry/package-meta/${encodeURIComponent(name)}`);
+    const fb = await fetchWithTimeout(`https://npmx.dev/api/registry/package-meta/${encodeURIComponent(name)}`);
     if (!fb.ok) throw new Error(`npm lookup failed: ${name}`);
     const data = (await fb.json()) as { version?: string };
     if (!data.version) throw new Error(`npm lookup failed: ${name}`);
@@ -101,8 +102,8 @@ export async function getNpmDetails(name: string): Promise<PackageDetails> {
 
   const encoded = encodeURIComponent(name).replace(/%2F/g, "/");
   const [packumentRes, downloadsRes] = await Promise.all([
-    fetch(`https://registry.npmjs.org/${encoded}`),
-    fetch(`https://api.npmjs.org/downloads/point/last-week/${encoded}`).catch(() => null),
+    fetchWithTimeout(`https://registry.npmjs.org/${encoded}`),
+    fetchWithTimeout(`https://api.npmjs.org/downloads/point/last-week/${encoded}`).catch(() => null),
   ]);
   if (!packumentRes.ok) throw new Error(`npm details failed: ${name}`);
 

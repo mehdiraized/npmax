@@ -18,7 +18,7 @@ export function syncCommandFor(ecosystem: string, packageManager?: string): { cm
     case "cocoapods": return { cmd: "pod", args: ["install"] };
     case "flutter": return { cmd: "flutter", args: ["pub", "get"] };
     case "go": return { cmd: "go", args: ["mod", "tidy"] };
-    case "rust": return { cmd: "cargo", args: ["check"] };
+    case "rust": return { cmd: "cargo", args: ["fetch"] };
     case "ruby": return { cmd: "bundle", args: ["install"] };
     case "android": return { cmd: "./gradlew", args: ["help"] };
     default: return { cmd: "echo", args: ["unsupported"] };

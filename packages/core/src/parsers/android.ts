@@ -1,4 +1,5 @@
 import type { ManifestParseResult, ParsedDependency } from "@npmax/types";
+import { linesWithOffsets } from "./lines.js";
 
 const GRADLE_DEP_RE = /^\s*([A-Za-z][A-Za-z0-9]*)\s*\(?\s*['"]([^:'"]+):([^:'"]+):([^'"]+)['"]\s*\)?/gm;
 const TOML_SECTION_RE = /^\s*\[([^\]]+)\]\s*$/;
@@ -33,15 +34,11 @@ export function parseGradleManifest(raw: string): ManifestParseResult {
 }
 
 export function parseVersionCatalog(raw: string): ManifestParseResult {
-  const lines = raw.split(/\r?\n/);
   const versions: Record<string, string> = {};
   const versionLocations: Record<string, { versionStart: number; versionEnd: number }> = {};
   const libraries: ParsedDependency[] = [];
   let section = "";
-  let cursor = 0;
-  for (const line of lines) {
-    const lineStart = cursor;
-    cursor += line.length + 1;
+  for (const { line, start: lineStart } of linesWithOffsets(raw)) {
     const sectionMatch = line.match(TOML_SECTION_RE);
     if (sectionMatch) { section = sectionMatch[1]!; continue; }
     if (section === "versions") {

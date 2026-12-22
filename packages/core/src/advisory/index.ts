@@ -1,6 +1,7 @@
 import type { AdvisoryReport, ChangelogEntry, Ecosystem, RiskLevel, UpdateRecommendation } from "@npmax/types";
-import { isMajorBump } from "../semver.js";
+import { compareSemver, isMajorBump } from "../semver.js";
 import { githubApiRepoUrl, parseGithubRepoUrl } from "../github.js";
+import { fetchWithTimeout } from "../http.js";
 
 const BREAKING_KEYWORDS = [
   "breaking change",
@@ -108,7 +109,7 @@ export function scoreRisk(opts: {
 export async function fetchGithubReleases(owner: string, repo: string): Promise<ChangelogEntry[]> {
   const apiUrl = githubApiRepoUrl(owner, repo, "/releases?per_page=15");
   if (!apiUrl) return [];
-  const res = await fetch(apiUrl, {
+  const res = await fetchWithTimeout(apiUrl, {
     headers: {
       Accept: "application/vnd.github+json",
       ...githubAuthHeaders(),
@@ -142,7 +143,7 @@ export async function searchPostUpdateIssues(
   const q = encodeURIComponent(
     `repo:${ref.owner}/${ref.repo} is:issue ${safeVersion} label:bug created:>2024-01-01`,
   );
-  const res = await fetch(`https://api.github.com/search/issues?q=${q}&per_page=5`, {
+  const res = await fetchWithTimeout(`https://api.github.com/search/issues?q=${q}&per_page=5`, {
     headers: {
       Accept: "application/vnd.github+json",
       ...githubAuthHeaders(),
@@ -154,6 +155,14 @@ export async function searchPostUpdateIssues(
     count: data.total_count || 0,
     urls: (data.items || []).map((i) => i.html_url),
   };
+}
+
+/** `from < tag <= to`, tolerating monorepo tags such as `pkg@1.2.3`. */
+export function isReleaseInRange(tag: string, from: string, to: string): boolean {
+  const start = tag.search(/\d+\.\d/);
+  if (start === -1) return false;
+  const version = tag.slice(start);
+  return compareSemver(version, from) > 0 && compareSemver(version, to) <= 0;
 }
 
 export async function assessUpdate(opts: {
@@ -170,13 +179,18 @@ export async function assessUpdate(opts: {
   let issueUrls: string[] = [];
 
   if (gh) {
-    changelog = await fetchGithubReleases(gh.owner, gh.repo);
-    const issues = await searchPostUpdateIssues(gh.owner, gh.repo, opts.toVersion);
+    const [releases, issues] = await Promise.all([
+      fetchGithubReleases(gh.owner, gh.repo),
+      searchPostUpdateIssues(gh.owner, gh.repo, opts.toVersion),
+    ]);
+    changelog = releases;
     issueHits = Math.min(issues.count, 50);
     issueUrls = issues.urls;
   }
 
-  const relevant = changelog.filter((c) => c.version === opts.toVersion || c.body);
+  // Only judge releases the upgrade actually crosses; fall back to the sample when tags don't line up.
+  const crossed = changelog.filter((c) => isReleaseInRange(c.version, opts.fromVersion, opts.toVersion));
+  const relevant = crossed.length ? crossed : changelog.filter((c) => c.body);
   const body = relevant.map((c) => `${c.title || ""}\n${c.body}`).join("\n");
   const signals = extractSignals(body || "");
 

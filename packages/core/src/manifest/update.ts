@@ -19,15 +19,10 @@ export function applyVersionUpdate(
   if (ecosystem === "composer") {
     return updateComposerJsonContent(content, dep.name, latestVersion, !!dep.isDev);
   }
-  if (ecosystem === "go") {
-    const normalized = latestVersion.replace(/^v/, "");
-    return applyOffsetUpdate(content, dep, normalized);
-  }
-  // Prefer offset rewrite when available; otherwise prefix-aware for JSON-like
-  const offset = applyOffsetUpdate(content, dep, latestVersion);
-  if (offset) return offset;
-  if (dep.rawRequirement) {
-    return applyOffsetUpdate(content, { ...dep, versionStart: 0, versionEnd: 0 }, applyVersionPrefix(dep.rawRequirement, latestVersion));
-  }
-  return null;
+  // go.mod offsets start after the "v"; everywhere else they span the whole requirement.
+  const next =
+    ecosystem === "go"
+      ? latestVersion.replace(/^v/, "")
+      : applyVersionPrefix(dep.rawRequirement || "", latestVersion);
+  return applyOffsetUpdate(content, dep, next);
 }

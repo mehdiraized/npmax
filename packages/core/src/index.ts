@@ -1,4 +1,5 @@
 export * from "./cache.js";
+export * from "./http.js";
 export * from "./semver.js";
 export * from "./pool.js";
 export * from "./detect.js";

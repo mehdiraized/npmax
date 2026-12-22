@@ -1,4 +1,5 @@
-const SEMVER_PREFIX_RE = /^(\^|~|>=|<=|>|<|=|~>)\s*/;
+// `~>` must precede `~`, otherwise Ruby/CocoaPods requirements are only half-stripped.
+const SEMVER_PREFIX_RE = /^(~>|\^|~|>=|<=|>|<|=)\s*/;
 
 export function getSupportedVersionPrefix(rawVersion: string): string {
   const match = rawVersion.trim().match(SEMVER_PREFIX_RE);
@@ -22,12 +23,25 @@ export function isMajorBump(from: string, to: string): boolean {
   return bn > an;
 }
 
+/** False for `workspace:*`, `latest`, `file:…`, git URLs, etc. — nothing we can compare or rewrite. */
+export function isConcreteVersion(raw?: string): boolean {
+  return /^\d/.test(stripVersionPrefix(raw ?? ''));
+}
+
+function parseVersion(raw: string): { nums: number[]; pre: string } {
+  const [core = '', ...pre] = stripVersionPrefix(raw).split('+')[0]!.split('-');
+  return { nums: core.split('.').map((x) => parseInt(x, 10) || 0), pre: pre.join('-') };
+}
+
 export function compareSemver(a: string, b: string): number {
-  const pa = stripVersionPrefix(a).split('.').map((x) => parseInt(x, 10) || 0);
-  const pb = stripVersionPrefix(b).split('.').map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0);
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  for (let i = 0; i < Math.max(pa.nums.length, pb.nums.length); i++) {
+    const d = (pa.nums[i] || 0) - (pb.nums[i] || 0);
     if (d !== 0) return d;
   }
-  return 0;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1; // a release outranks its own prereleases
+  if (!pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre, undefined, { numeric: true });
 }
