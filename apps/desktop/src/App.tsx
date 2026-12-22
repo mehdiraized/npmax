@@ -5,6 +5,8 @@ import {
   detectProjectFromFiles,
   getLatestVersion,
   getPackageDetails,
+  inferNpmLockStatus,
+  syncCommandFor,
 } from "@npmax/core";
 import {
   McpView,
@@ -20,36 +22,18 @@ import { GlobalPackagesView } from "./views/GlobalPackagesView";
 import { SettingsView } from "./views/SettingsView";
 import { UpdateNotification } from "./views/UpdateNotification";
 
-function installCommand(ecosystem: Ecosystem, pm: "npm" | "yarn" | "pnpm"): { cmd: string; args: string[] } {
-  switch (ecosystem) {
-    case "npm":
-      if (pm === "pnpm") return { cmd: "pnpm", args: ["install"] };
-      if (pm === "yarn") return { cmd: "yarn", args: ["install"] };
-      return { cmd: "npm", args: ["install"] };
-    case "composer":
-      return { cmd: "composer", args: ["install"] };
-    case "flutter":
-      return { cmd: "flutter", args: ["pub", "get"] };
-    case "go":
-      return { cmd: "go", args: ["mod", "tidy"] };
-    case "rust":
-      return { cmd: "cargo", args: ["fetch"] };
-    case "ruby":
-      return { cmd: "bundle", args: ["install"] };
-    case "cocoapods":
-      return { cmd: "pod", args: ["install"] };
-    default:
-      return { cmd: "npm", args: ["install"] };
-  }
-}
+type LoadedManifest = {
+  projectId: string;
+  fileName: string;
+  ecosystem: Ecosystem;
+  content: string;
+};
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>(() => loadProjects());
   const [active, setActive] = useState(() => loadActive());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rawManifest, setRawManifest] = useState("");
-  const [manifestName, setManifestName] = useState("package.json");
-  const [ecosystem, setEcosystem] = useState<Ecosystem>("npm");
+  const [loaded, setLoaded] = useState<LoadedManifest | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [lockStatus, setLockStatus] = useState<"ok" | "stale" | "missing">("ok");
   const [checkUpdatesToken, setCheckUpdatesToken] = useState(0);
@@ -58,6 +42,8 @@ export default function App() {
     () => projects.find((p) => `project_${p.id}` === active),
     [projects, active],
   );
+  // Never show (or save) one project's manifest under another while switching.
+  const manifest = loaded && loaded.projectId === current?.id ? loaded : null;
 
   useEffect(() => {
     document.body.dataset.platform = navigator.platform.toLowerCase().includes("mac")
@@ -68,10 +54,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!current) {
-      setRawManifest("");
-      return;
-    }
+    if (!current) return;
+    let cancelled = false;
     void (async () => {
       setProjectError(null);
       try {
@@ -79,26 +63,25 @@ export default function App() {
         const detected = detectProjectFromFiles(entries);
         if (!detected) throw new Error("No supported manifest in this project");
         const content = await tauriHost.readFile(`${current.path}/${detected.fileName}`);
-        setManifestName(detected.fileName);
-        setEcosystem(detected.ecosystem);
-        setRawManifest(content);
-
-        if (detected.ecosystem === "npm") {
-          const pm = detectNpmPackageManager(entries);
-          const hasLock =
-            entries.includes("pnpm-lock.yaml") ||
-            entries.includes("yarn.lock") ||
-            entries.includes("package-lock.json");
-          setLockStatus(hasLock ? "ok" : "missing");
-          void pm;
-        } else {
-          setLockStatus("ok");
-        }
+        if (cancelled) return;
+        setLoaded({
+          projectId: current.id,
+          fileName: detected.fileName,
+          ecosystem: detected.ecosystem,
+          content,
+        });
+        setLockStatus(
+          detected.ecosystem !== "npm" || inferNpmLockStatus(entries).exists ? "ok" : "missing",
+        );
       } catch (e) {
+        if (cancelled) return;
         setProjectError(e instanceof Error ? e.message : String(e));
-        setRawManifest("");
+        setLoaded(null);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [current?.id, current?.path]);
 
   async function addProject() {
@@ -145,25 +128,36 @@ export default function App() {
     await openUrl(url);
   }, []);
 
-  const adapter: PackageEditorAdapter | null = current
-    ? {
-        mode: "desktop",
-        openUrl: openExternal,
-        persistManifest: async (content) => {
-          await tauriHost.writeFile(`${current.path}/${manifestName}`, content);
-        },
-        fetchLatest,
-        fetchDetails,
-        lockStatus,
-        install: async () => {
-          const entries = await tauriHost.readdir!(current.path);
-          const pm = detectNpmPackageManager(entries);
-          const { cmd, args } = installCommand(ecosystem, pm);
-          await tauriHost.exec(cmd, args, { cwd: current.path, timeoutMs: 180000 });
-          setLockStatus("ok");
-        },
-      }
-    : null;
+  const adapter: PackageEditorAdapter | null =
+    current && manifest
+      ? {
+          mode: "desktop",
+          openUrl: openExternal,
+          persistManifest: async (content) => {
+            const path = `${current.path}/${manifest.fileName}`;
+            const onDisk = await tauriHost.readFile(path);
+            if (onDisk !== manifest.content) {
+              // Edited elsewhere since we loaded it: writing now would discard those edits.
+              setLoaded({ ...manifest, content: onDisk });
+              throw new Error(`${manifest.fileName} changed on disk and was reloaded. Try again.`);
+            }
+            await tauriHost.writeFile(path, content);
+          },
+          fetchLatest,
+          fetchDetails,
+          lockStatus,
+          install: async () => {
+            const entries = await tauriHost.readdir!(current.path);
+            const { cmd, args } = syncCommandFor(manifest.ecosystem, detectNpmPackageManager(entries));
+            const result = await tauriHost.exec(cmd, args, { cwd: current.path, timeoutMs: 180000 });
+            if (result.code !== 0) {
+              const output = (result.stderr || result.stdout).trim();
+              throw new Error(output.slice(-300) || `${cmd} exited with code ${result.code}`);
+            }
+            setLockStatus("ok");
+          },
+        }
+      : null;
 
   return (
     <div className="app-root">
@@ -206,12 +200,13 @@ export default function App() {
           <div className="notice notice--error" style={{ margin: 24 }}>
             {projectError}
           </div>
-        ) : rawManifest && adapter ? (
+        ) : manifest && adapter ? (
           <PackageEditor
+            key={current.id}
             projectName={current.name}
-            fileName={manifestName}
-            rawJson={rawManifest}
-            onRefresh={(next) => setRawManifest(next)}
+            fileName={manifest.fileName}
+            rawJson={manifest.content}
+            onRefresh={(content) => setLoaded({ ...manifest, content })}
             adapter={adapter}
             onHeaderMouseDown={startWindowDrag}
           />

@@ -141,7 +141,7 @@ export function UpdateNotification({
           </div>
           <div className="updateBanner__actions">
             {!downloaded ? (
-              <button type="button" className="primaryBtn" onClick={() => void startDownload()}>
+              <button type="button" className="primaryBtn" disabled={downloading} onClick={() => void startDownload()}>
                 {manualOnly ? "Open Releases" : downloading ? "Downloading…" : "Download"}
               </button>
             ) : (

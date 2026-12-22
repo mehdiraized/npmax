@@ -53,6 +53,7 @@ export function GlobalPackagesView({ manager }: { manager: string }) {
         const result = await scanGlobalPackages(manager);
         if (cancelled) return;
         setMessage(result.message || "");
+        setLoading(false);
         if (!result.supported || result.packages.length === 0) return;
 
         const initial = result.packages.map((pkg) => ({ ...pkg, status: "checking" as const }));

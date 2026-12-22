@@ -1,5 +1,5 @@
 import type { InstalledApp } from "@npmax/types";
-import { APP_CATALOG, findCatalogEntry } from "@npmax/core";
+import { APP_CATALOG, fetchWithTimeout, findCatalogEntry, mapPool } from "@npmax/core";
 import { scanInstalledApps, tauriHost } from "./host";
 
 const normalizeKey = (value: string) =>
@@ -116,8 +116,7 @@ async function getMacApps(): Promise<InstalledApp[]> {
   }
 }
 
-async function enrichMacBrew(apps: InstalledApp[]): Promise<InstalledApp[]> {
-  const outdatedRaw = await tryExec("brew", ["outdated", "--json=v2", "--greedy"]);
+function enrichMacBrew(apps: InstalledApp[], outdatedRaw: string): InstalledApp[] {
   if (!outdatedRaw) return apps;
   try {
     const parsed = JSON.parse(outdatedRaw) as {
@@ -166,8 +165,11 @@ export async function getInstalledAppsInventory(): Promise<InstalledApp[]> {
   // Prefer richer TS scanner on macOS; fall back to Rust command elsewhere.
   const platform = navigator.platform.toLowerCase();
   if (platform.includes("mac")) {
-    const apps = await getMacApps();
-    return enrichMacBrew(apps);
+    const [apps, brewOutdated] = await Promise.all([
+      getMacApps(),
+      tryExec("brew", ["outdated", "--json=v2", "--greedy"]),
+    ]);
+    return enrichMacBrew(apps, brewOutdated);
   }
   return (await scanInstalledApps()) as InstalledApp[];
 }
@@ -177,12 +179,12 @@ export async function enrichAppsWithRemoteVersions(
   onProgress?: (id: string, payload: Partial<InstalledApp> | null) => void,
 ) {
   const candidates = apps.filter((a) => !a.updateAvailable && a.catalogId && a.version);
-  for (const app of candidates) {
+  await mapPool(candidates, 8, async (app) => {
     const catalog = findCatalogEntry(app.name);
     const brewCask = catalog?.platforms?.darwin?.brewCask;
     if (brewCask) {
       try {
-        const res = await fetch(`https://formulae.brew.sh/api/cask/${brewCask}.json`);
+        const res = await fetchWithTimeout(`https://formulae.brew.sh/api/cask/${brewCask}.json`);
         if (res.ok) {
           const data = (await res.json()) as { version?: string; homepage?: string };
           if (data.version) {
@@ -197,7 +199,7 @@ export async function enrichAppsWithRemoteVersions(
               updateCommand: `brew upgrade --cask ${brewCask}`,
               updateConfidence: "medium",
             });
-            continue;
+            return;
           }
         }
       } catch {
@@ -205,5 +207,5 @@ export async function enrichAppsWithRemoteVersions(
       }
     }
     onProgress?.(app.id, null);
-  }
+  });
 }

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   applyVersionUpdate,
+  compareSemver,
+  isConcreteVersion,
+  mapPool,
   parseManifest,
-  stripVersionPrefix,
 } from "@npmax/core";
 import type { Ecosystem, PackageDetails, ParsedDependency } from "@npmax/types";
 import { PackageDetailsModal } from "@npmax/ui";
@@ -11,7 +13,7 @@ import {
   buildDepKey,
   isDepLatestStale,
   loadDepLatestCache,
-  saveDepLatestResult,
+  saveDepLatestResults,
 } from "./versionCache.js";
 
 type Info = { status: "loading" | "fetched" | "error"; version?: string };
@@ -78,6 +80,7 @@ export function PackageEditor({
   const [detailsName, setDetailsName] = useState("");
   const [detailsCurrent, setDetailsCurrent] = useState<string | null>(null);
   const lockStatus = adapter.lockStatus ?? "ok";
+  const detailsRequest = useRef(0);
   const [latestUpdateInFlight, setLatestUpdateInFlight] = useState(false);
 
   const fetchLatest = adapter.fetchLatest;
@@ -96,6 +99,7 @@ export function PackageEditor({
     const toFetch: ParsedDependency[] = [];
 
     for (const dep of list) {
+      if (!isConcreteVersion(dep.rawRequirement || dep.version)) continue;
       const depCacheKey = buildDepKey(ecosystem, dep);
       const cached = cache?.byDepKey?.[depCacheKey];
       if (cached && !isDepLatestStale(cached.fetchedAt)) {
@@ -113,33 +117,22 @@ export function PackageEditor({
 
     let cancelled = false;
     void (async () => {
-      const next: Record<string, Info> = {};
-      for (const dep of toFetch) {
+      const fetched: Record<string, string> = {};
+      await mapPool(toFetch, 8, async (dep) => {
+        if (cancelled) return;
+        let info: Info;
         try {
           const meta = ecosystem === "swift" ? { repositoryUrl: dep.repositoryUrl } : undefined;
           const version = await fetchLatest(ecosystem, dep.name, meta);
-          if (cancelled) return;
-
-          const depCacheKey = buildDepKey(ecosystem, dep);
-          saveDepLatestResult(depCacheKey, version);
-
-          next[dep.id] = { status: "fetched", version };
+          fetched[buildDepKey(ecosystem, dep)] = version;
+          info = { status: "fetched", version };
         } catch {
-          if (cancelled) return;
-          next[dep.id] = { status: "error" };
+          info = { status: "error" };
         }
-      }
-
-      if (cancelled) return;
-
-      setInfoMap((prev) => {
-        const updated = { ...prev };
-        for (const dep of toFetch) {
-          const info = next[dep.id];
-          if (info) updated[dep.id] = info;
-        }
-        return updated;
+        if (!cancelled) setInfoMap((prev) => ({ ...prev, [dep.id]: info }));
       });
+      saveDepLatestResults(fetched);
+      if (cancelled) return;
       setLatestUpdateInFlight(false);
     })();
 
@@ -150,11 +143,13 @@ export function PackageEditor({
   }, [rawJson, fetchLatest, ecosystem, depKey, parsed?.dependencies]);
 
   function getStatus(dep: ParsedDependency) {
+    const current = dep.rawRequirement || dep.version;
+    // workspace:*, git URLs, "latest"… must never be offered a rewrite
+    if (!isConcreteVersion(current)) return "unmanaged";
     const info = infoMap[dep.id];
     if (!info || info.status === "loading") return "loading";
     if (info.status === "error" || !info.version) return "error";
-    const current = stripVersionPrefix(dep.rawRequirement || dep.version);
-    return current === stripVersionPrefix(info.version) ? "ok" : "update";
+    return compareSemver(current, info.version) < 0 ? "update" : "ok";
   }
 
   async function handleUpdate(dep: ParsedDependency, latest: string) {
@@ -164,13 +159,18 @@ export function PackageEditor({
       setTimeout(() => setToast(null), 2500);
       return;
     }
-    await adapter.persistManifest(next);
-    onRefresh(next);
-    setToast(`Updated ${dep.name} → ${latest}`);
+    try {
+      await adapter.persistManifest(next);
+      onRefresh(next);
+      setToast(`Updated ${dep.name} → ${latest}`);
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : String(e));
+    }
     setTimeout(() => setToast(null), 2500);
   }
 
   async function openPackageDetails(dep: ParsedDependency) {
+    const request = ++detailsRequest.current;
     setDetailsName(dep.name);
     setDetailsCurrent(dep.rawRequirement || dep.version);
     setDetailsOpen(true);
@@ -180,15 +180,17 @@ export function PackageEditor({
     try {
       if (fetchDetails) {
         const meta = ecosystem === "swift" ? { repositoryUrl: dep.repositoryUrl } : undefined;
-        setDetails(await fetchDetails(ecosystem, dep.name, meta));
+        const result = await fetchDetails(ecosystem, dep.name, meta);
+        if (detailsRequest.current === request) setDetails(result);
       } else {
         await adapter.openUrl(registryUrl(ecosystem, dep.name));
         setDetailsOpen(false);
       }
     } catch (e) {
+      if (detailsRequest.current !== request) return;
       setDetailsError(e instanceof Error ? e.message : "Failed to load package details");
     } finally {
-      setDetailsLoading(false);
+      if (detailsRequest.current === request) setDetailsLoading(false);
     }
   }
 
@@ -199,7 +201,7 @@ export function PackageEditor({
       await adapter.install();
       setToast("Install complete");
     } catch (e) {
-      setToast(e instanceof Error ? e.message : "Install failed");
+      setToast(e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
       setTimeout(() => setToast(null), 2500);
@@ -353,6 +355,8 @@ export function PackageEditor({
                         <span className="badge badge--ok" style={{ color: "rgba(52,199,89,.85)" }}>
                           ✓
                         </span>
+                      ) : status === "unmanaged" ? (
+                        <span className="badge" title="Not a version npMax can compare">—</span>
                       ) : (
                         <span className="badge badge--error">✕</span>
                       )}

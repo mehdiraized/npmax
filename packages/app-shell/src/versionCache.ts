@@ -43,12 +43,17 @@ export function loadDepLatestCache() {
   return safeLoad();
 }
 
-export function saveDepLatestResult(depKey: string, version: string) {
-  if (typeof window === "undefined") return;
+/** Persist a batch in one write and drop expired entries so the cache cannot grow forever. */
+export function saveDepLatestResults(results: Readonly<Record<string, string>>) {
+  if (typeof window === "undefined" || Object.keys(results).length === 0) return;
   try {
-    const current = safeLoad();
-    const next: DepLatestCachePayload = current ?? { schemaVersion: 1, byDepKey: {} };
-    next.byDepKey[depKey] = { version, fetchedAt: Date.now() };
+    const now = Date.now();
+    const byDepKey: Record<string, DepLatestEntry> = {};
+    for (const [key, entry] of Object.entries(safeLoad()?.byDepKey ?? {})) {
+      if (!isDepLatestStale(entry.fetchedAt, now)) byDepKey[key] = entry;
+    }
+    for (const [key, version] of Object.entries(results)) byDepKey[key] = { version, fetchedAt: now };
+    const next: DepLatestCachePayload = { schemaVersion: 1, byDepKey };
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
     // ignore quota / private mode failures
@@ -58,4 +63,3 @@ export function saveDepLatestResult(depKey: string, version: string) {
 export function isDepLatestStale(fetchedAt: number, now = Date.now()) {
   return now - fetchedAt > TTL_MS;
 }
-
