@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.8.2] — 2026-12-22
+
+### Fixed
+- speed up scans and prevent overwriting manifests changed elsewhere
+- lock down desktop commands, add a CSP and harden the web API
+- stop manifest corruption on CRLF files and correct version lookups
+- update all npm and cargo packages and clear open security advisories
+
+---
+
 ## [3.8.1] — 2026-09-05
 
 ### Fixed
