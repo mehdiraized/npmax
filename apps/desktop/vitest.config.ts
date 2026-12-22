@@ -8,8 +8,8 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@npmax/core": path.resolve(__dirname, "../../packages/core/src/index.ts"),
-      "@npmax/types": path.resolve(__dirname, "../../packages/types/src/index.ts"),
+      "@npmax/core": path.resolve(import.meta.dirname, "../../packages/core/src/index.ts"),
+      "@npmax/types": path.resolve(import.meta.dirname, "../../packages/types/src/index.ts"),
     },
   },
 });

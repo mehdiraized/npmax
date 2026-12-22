@@ -19,15 +19,15 @@
 		"test": "echo ok"
 	},
 	"dependencies": {
-		"@modelcontextprotocol/sdk": "^1.30.0",
+		"@modelcontextprotocol/sdk": "^1.32.3",
 		"@npmax/api-client": "workspace:*",
 		"@npmax/core": "workspace:*",
 		"@npmax/types": "workspace:*",
-		"zod": "^4.5.4"
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@types/node": "^26.4.1",
-		"tsx": "^4.23.13",
-		"typescript": "^7.0.2"
+		"@types/node": "^26.6.12",
+		"tsx": "^4.23.16",
+		"typescript": "^7.1.2"
 	}
 }

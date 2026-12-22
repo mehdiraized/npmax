@@ -120,7 +120,7 @@ packages/app-shell   Shared app shell (sidebar, editors, storage)
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22.12+
 - [pnpm](https://pnpm.io) 9+
 - For desktop: [Rust](https://rustup.rs) + [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 

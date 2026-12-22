@@ -13,5 +13,5 @@ export default defineConfig({
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
   },
   envPrefix: ["VITE_", "TAURI_"],
-  build: { target: "esnext", minify: !process.env.TAURI_DEBUG ? "esbuild" : false, sourcemap: !!process.env.TAURI_DEBUG },
+  build: { target: "esnext", minify: !process.env.TAURI_DEBUG, sourcemap: !!process.env.TAURI_DEBUG },
 });
